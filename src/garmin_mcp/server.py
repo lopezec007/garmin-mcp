@@ -30,13 +30,23 @@ from .tools import register_all
 logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-Read-only access to the owner's personal Garmin Connect account: activities, \
+Access to the owner's personal Garmin Connect account: activities, \
 daily health and wellness (sleep, heart rate, stress, Body Battery, HRV, steps), \
 training and performance metrics, body composition, workouts, devices and gear.
 
 Dates are YYYY-MM-DD (or 'today', 'yesterday', '<N>d' for N days ago) in the \
 account's timezone. Call get_user_profile first to learn the unit system. \
 Today's data is only as fresh as the watch's last sync.
+"""
+
+READ_ONLY_NOTE = "\nAll tools are read-only: nothing here changes the account.\n"
+
+WRITE_INSTRUCTIONS = """
+This server can also change the account, in one area only: workouts. \
+create_workout, update_workout and delete_workout edit the workout library; \
+schedule_workout and unschedule_workout put a workout on the calendar or take \
+it off. Use them only when the user asked for that change, and say afterwards \
+what was changed. Everything else is read-only.
 """
 
 HEALTH_PATH = "/healthz"
@@ -337,16 +347,16 @@ def build_server(settings: Settings, garmin: GarminSession | None = None) -> MCP
     mcp = MCPServer(
         name="garmin",
         title="Garmin Connect",
-        instructions=INSTRUCTIONS,
+        instructions=INSTRUCTIONS + (WRITE_INSTRUCTIONS if settings.write else READ_ONLY_NOTE),
         version=__version__,
         log_level=settings.log_level,  # type: ignore[arg-type]
         **oauth,
     )
-    register_all(mcp, garmin)
+    register_all(mcp, garmin, write=settings.write)
 
     if provider is not None:
         mcp.custom_route(LOGIN_PATH, methods=["GET", "POST"], include_in_schema=False)(
-            make_login_endpoint(provider, LOGIN_PATH)
+            make_login_endpoint(provider, LOGIN_PATH, write=settings.write)
         )
 
     @mcp.custom_route(HEALTH_PATH, methods=["GET"], include_in_schema=False)
@@ -377,6 +387,10 @@ def build_app(settings: Settings, garmin: GarminSession | None = None) -> Starle
         transport_security=security,
         host=settings.host,
     )
+    if settings.write:
+        logger.info(
+            "GARMIN_MCP_WRITE is on: clients can create, change, delete and schedule workouts"
+        )
     if settings.oauth_enabled:
         # The SDK's bearer middleware authenticates requests: it accepts OAuth
         # access tokens and, if configured, GARMIN_MCP_AUTH_TOKEN (see

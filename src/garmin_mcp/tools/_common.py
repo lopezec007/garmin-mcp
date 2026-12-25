@@ -1,7 +1,8 @@
 """Shared building blocks for tool modules.
 
 Every tool module exposes ``register(mcp, garmin)`` and defines its tools
-inside it with ``@mcp.tool(**READ)``. Conventions:
+inside it with ``@mcp.tool(**READ)`` (``WRITE`` / ``DESTRUCTIVE`` for the tools
+that change the account). Conventions:
 
 * Tools are ``async`` and reach Garmin only through ``await garmin.call(
   "<garminconnect method name>", *args)`` -- never by touching the client
@@ -32,6 +33,23 @@ READ_ONLY = ToolAnnotations(
 
 # Keyword arguments for ``@mcp.tool(**READ)`` on every read-only tool.
 READ: dict[str, Any] = {"annotations": READ_ONLY, "structured_output": False}
+
+# The few tools that change the account (``workout_edit.py``, registered only
+# with GARMIN_MCP_WRITE=on). WRITE adds something; DESTRUCTIVE overwrites or
+# removes something that was there. Clients use the hints to decide when to ask
+# the user first.
+WRITE: dict[str, Any] = {
+    "annotations": ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    ),
+    "structured_output": False,
+}
+DESTRUCTIVE: dict[str, Any] = {
+    "annotations": ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
+    ),
+    "structured_output": False,
+}
 
 _DATE_HELP = "YYYY-MM-DD, 'today', 'yesterday', or '<N>d' for N days ago (e.g. '7d')"
 

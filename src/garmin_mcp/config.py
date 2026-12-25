@@ -104,6 +104,9 @@ class Settings:
     # Optional Host-header allowlist (DNS-rebinding protection), e.g.
     # "garmin.lan:*,192.168.1.10:*". Empty means accept any Host.
     allowed_hosts: list[str] = field(default_factory=list)
+    # Whether the tools that change the Garmin account (creating, editing,
+    # deleting and scheduling workouts) exist. Off, the server only reads.
+    write: bool = False
     log_level: str = "INFO"
     # Seconds to wait after a failed Garmin login before trying again, so a bad
     # password or a rate limit doesn't turn into a login storm against Garmin SSO.
@@ -158,6 +161,7 @@ class Settings:
             oauth_refresh_ttl=int(os.environ.get("GARMIN_MCP_OAUTH_REFRESH_TTL", "2592000")),
             trusted_proxies=os.environ.get("GARMIN_MCP_TRUSTED_PROXIES", "").strip() or "127.0.0.1",
             allowed_hosts=_env_list("GARMIN_MCP_ALLOWED_HOSTS"),
+            write=_env_switch("GARMIN_MCP_WRITE", default=False),
             log_level=(os.environ.get("GARMIN_MCP_LOG_LEVEL", "INFO").strip() or "INFO").upper(),
             login_retry_cooldown=float(os.environ.get("GARMIN_MCP_LOGIN_COOLDOWN", "300")),
         )

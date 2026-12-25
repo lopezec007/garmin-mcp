@@ -223,6 +223,16 @@ def test_approval_page_shows_who_is_asking(http):
     assert page.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
     assert page.headers["cache-control"] == "no-store"
+    assert "asking for read-only access" in page.text
+
+
+def test_approval_page_says_when_the_grant_includes_writing(oauth_settings, garmin, store):
+    app = build_app(replace(oauth_settings, write=True), garmin)
+    with TestClient(app, base_url=PUBLIC) as http:
+        txn = start_authorization(http, register(http)["client_id"])
+        page = http.get("/oauth/login", params={"txn": txn})
+    assert "read-only" not in page.text
+    assert "create, change, delete and schedule" in page.text
 
 
 def test_tokens_are_stored_hashed(http, oauth_settings):

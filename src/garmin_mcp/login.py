@@ -86,7 +86,7 @@ _PAGE = """<!doctype html>
 _FORM = """
 <p class="warn">Approve only a request you started yourself, a moment ago, from an app you
 trust. If a link to this page was sent to you, it is an attack: close it.</p>
-<p>An application is asking for read-only access to this Garmin Connect account.
+<p>An application is asking for {access} to this Garmin Connect account.
 The request was started {age}.</p>
 <div class="who">
   It calls itself <strong>{client_name}</strong>
@@ -105,6 +105,11 @@ The request was started {age}.</p>
   </div>
 </form>
 """
+
+_ACCESS_READ = "read-only access"
+_ACCESS_WRITE = (
+    "access to read everything and to <strong>create, change, delete and schedule workouts</strong>"
+)
 
 _DEST_WEB = (
     "After approval your browser is sent, with the access grant, to"
@@ -139,10 +144,17 @@ def _age(started_at: float) -> str:
 
 
 def _form(
-    path: str, txn: str, pending: PendingAuthorization, error: str = "", status_code: int = 200
+    path: str,
+    txn: str,
+    pending: PendingAuthorization,
+    error: str = "",
+    status_code: int = 200,
+    *,
+    write: bool = False,
 ) -> HTMLResponse:
     target, is_web = describe_redirect(str(pending.params.redirect_uri))
     body = _FORM.format(
+        access=_ACCESS_WRITE if write else _ACCESS_READ,
         age=_age(pending.started_at),
         client_name=escape(printable(pending.client_name) or "(no name)"),
         destination=(_DEST_WEB if is_web else _DEST_APP).format(target=escape(target)),
@@ -301,7 +313,13 @@ def _is_cross_site(request: Request, issuer: str | None) -> bool:
     return True
 
 
-def make_login_endpoint(provider: GarminOAuthProvider, path: str):
+def make_login_endpoint(provider: GarminOAuthProvider, path: str, *, write: bool = False):
+    """The approval page. ``write`` says whether the server's tools can change
+    the account, so that the page tells the owner what they are granting."""
+
+    def show_form(*args, **kwargs) -> HTMLResponse:
+        return _form(*args, write=write, **kwargs)
+
     limiter = AttemptLimiter()
     # scrypt takes ~100 ms and 32 MiB per check; never run many at once.
     verify_slots = anyio.CapacityLimiter(2)
@@ -337,7 +355,7 @@ def make_login_endpoint(provider: GarminOAuthProvider, path: str):
             pending = provider.pending(txn)
             if pending is None:
                 return _message("Request expired", expired, 400)
-            return _form(path, txn, pending)
+            return show_form(path, txn, pending)
 
         if _is_cross_site(request, provider.issuer):
             return _message(
@@ -388,7 +406,7 @@ def make_login_endpoint(provider: GarminOAuthProvider, path: str):
                 limiter.record_failure(address)
         if not ok:
             logger.warning("Failed login attempt from %s for client %s", address, pending.client_id)
-            return _form(path, txn, pending, "Wrong password.", 401)
+            return show_form(path, txn, pending, "Wrong password.", 401)
 
         limiter.record_success(address)
         target = provider.approve(txn)

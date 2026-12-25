@@ -1,8 +1,10 @@
 # garmin-mcp
 
-An MCP server that gives MCP clients read-only access to one person's Garmin
-Connect account (activities, sleep, heart rate, training metrics and so on). It
-serves the MCP streamable HTTP transport and runs as a sandboxed systemd
+An MCP server that gives MCP clients access to one person's Garmin Connect
+account (activities, sleep, heart rate, training metrics and so on). Out of the
+box it only reads; with one setting it can also write custom workouts to the
+account and put them on the calendar (see [Writing workouts](#writing-workouts)).
+It serves the MCP streamable HTTP transport and runs as a sandboxed systemd
 service on a Debian 13 machine, without containers.
 
 There are two ways in, and both are on out of the box. A client can send a
@@ -91,6 +93,7 @@ Every one is optional. Restart the service after a change
 | `GARMIN_MCP_LOGIN_COOLDOWN` | `300` | Seconds to wait after a failed Garmin login before trying again. |
 | `GARMIN_MCP_AUTH_TOKEN` | unset | Shared secret: an MCP request that carries `Authorization: Bearer <token>` is let in. It works next to OAuth; unset leaves OAuth as the only way in. With `GARMIN_MCP_OAUTH=off`, unset means no authentication at all. Must be at least 32 characters when `GARMIN_MCP_PUBLIC_URL` is set. |
 | `GARMIN_MCP_OAUTH` | `on` | The built-in OAuth sign-in. `off` removes the OAuth endpoints and leaves the bearer token as the only protection. Any other value is a configuration error. |
+| `GARMIN_MCP_WRITE` | `off` | `on` adds the tools that change the account: creating, changing, deleting and scheduling workouts. `off` leaves the server read-only. Any other value is a configuration error. See [Writing workouts](#writing-workouts). |
 | `GARMIN_MCP_ALLOWED_HOSTS` | unset | Comma-separated allowlist for the HTTP `Host` header on the MCP endpoint. An entry is `host:port`, `host:*` (any port, but the header must have one) or a bare `host` (a name used without a port, such as the public name behind a TLS proxy). Unset accepts any host. |
 | `GARMIN_MCP_PUBLIC_URL` | unset | Optional. The origin the server is reachable at, for example `https://garmin.example.com`: scheme and host name, no path. Unset, the server names itself in the OAuth discovery documents by the address each request was sent to, so it works under any address without configuration. Set, it always uses this value, whatever a request claims; do that once the server is on the internet. Must be `https` (plain `http` is accepted for `localhost` only). With a value that is not usable the service exits with a configuration error. |
 | `GARMIN_MCP_TRUSTED_PROXIES` | `127.0.0.1` | Comma-separated addresses or networks of the reverse proxies whose `X-Forwarded-For` header is believed. Only needs changing when the proxy runs on another machine. |
@@ -462,6 +465,48 @@ token and never expires.
   with the client address:
   `journalctl -u garmin-mcp | grep -i 'login attempt'`.
 
+## Writing workouts
+
+Set `GARMIN_MCP_WRITE=on` in `/etc/garmin-mcp/garmin-mcp.env` and restart the
+service (`sudo systemctl restart garmin-mcp`). The server then offers six more
+tools, listed under [Workout editing](#workout-editing): a client can build a
+structured workout (warm-up, intervals, repeats, targets), save it to the
+workout library, change or delete it, and put it on the Garmin Connect calendar.
+From there Garmin syncs it to the watch or bike computer as usual.
+
+A workout is a list of steps. Each step has a type (`warmup`, `interval`,
+`recovery`, `rest`, `cooldown`, `other`), something that ends it (a time in
+seconds, a distance in metres, a number of reps, calories, or the lap button)
+and optionally a target: a heart-rate or power zone, or a range of heart rate,
+power, cadence, speed or pace (`"4:30"` per km, or per mile with
+`unit: "mi"`). `repeat` groups steps into rounds; groups cannot be nested.
+Steps of strength, cardio and HIIT workouts can name an exercise from Garmin's
+catalogue and a weight. Swimming steps take no target yet. Supported sports are running, cycling, swimming,
+strength, cardio, HIIT, yoga, pilates, mobility and other; multi-sport workouts
+can be read but not built.
+
+Before you switch it on:
+
+- **It applies to everyone who can connect.** There is one switch, not one per
+  client: the bearer token and every OAuth client you have approved, including
+  those approved while the server was read-only, can use the write tools. The
+  approval page says which kind of access a new client is asking for. Review
+  the list with `sudo garmin-mcp clients` first.
+- **What can be changed is limited to workouts.** A client can add, overwrite
+  and delete workouts in the library and add or remove workouts on the
+  calendar. Recorded activities, health data, gear, courses, training plans and
+  account settings cannot be changed. A deleted workout, or steps that were
+  replaced, cannot be brought back.
+- **The tools are marked for clients.** The ones that overwrite or remove
+  something (`update_workout`, `delete_workout`, `unschedule_workout`) carry
+  MCP's destructive hint, and the others are marked as writing; clients such as
+  Claude use those hints to ask before running a tool. Whether a client asks is
+  up to the client.
+
+The step format is this server's own; it is translated to the JSON that
+Garmin's private workout API stores. As with the rest of that API, Garmin can
+change it without notice.
+
 ## Security notes
 
 For the home network only:
@@ -548,8 +593,11 @@ In both cases:
   clients use in the URL, for example
   `192.168.1.10:*,garmin.lan:*,garmin.example.com`. With the allowlist on,
   requests that carry an `Origin` header (browsers send one) are rejected too.
-- **Read-only.** The tools only read from Garmin Connect. None of them changes
-  anything in the account.
+- **Read-only unless you say otherwise.** By default the tools only read from
+  Garmin Connect, and none of them changes anything in the account.
+  `GARMIN_MCP_WRITE=on` adds tools that write, limited to workouts and their
+  calendar entries; see [Writing workouts](#writing-workouts) for what that
+  hands to every connected client.
 - **Secrets on disk.** The env file (bearer token, optionally the Garmin
   password) is readable by root and the `garmin-mcp` group only. The Garmin
   token file grants access to the Garmin account, and `oauth.db` holds the
@@ -615,7 +663,7 @@ fixes it, pull in the newest allowed versions of all dependencies with:
 sudo ./install.sh --upgrade-deps
 ```
 
-If the fix is in a release outside the pinned range (`garminconnect>=0.3.20,<0.4`),
+If the fix is in a release outside the pinned range (`garminconnect>=0.3.22,<0.4`),
 change the pin in `pyproject.toml` first.
 
 The installer builds the virtualenv from `/usr/bin/python3`. Set `PYTHON` to
@@ -674,7 +722,7 @@ Code layout:
 
 ## Tools
 
-59 tools, all read-only. Dates are `YYYY-MM-DD`, `today`, `yesterday`,
+59 read-only tools, and 6 more with `GARMIN_MCP_WRITE=on`. Dates are `YYYY-MM-DD`, `today`, `yesterday`,
 `tomorrow`, `<N>d` (N days ago) or `+<N>d` (N days ahead), in the Garmin
 account's timezone. Results are compact JSON with nulls stripped, and bulky
 time series are left out unless a tool parameter asks for them. Each tool's
@@ -768,6 +816,19 @@ full description and parameters are served to clients through `tools/list`.
 | `get_training_plan` | Details of one training plan |
 | `list_courses` | The user's saved courses (routes to follow on a device) |
 | `get_course` | One saved course |
+
+### Workout editing
+
+Only with `GARMIN_MCP_WRITE=on`; see [Writing workouts](#writing-workouts).
+
+| Tool | What it does |
+| --- | --- |
+| `create_workout` | Create a structured workout in the workout library, optionally scheduling it on a day |
+| `update_workout` | Rename a saved workout, change its notes, or replace its steps, keeping its id |
+| `delete_workout` | Permanently delete a workout from the library, with its calendar entries |
+| `schedule_workout` | Put a saved workout on the calendar on a given day |
+| `unschedule_workout` | Remove one scheduled workout from the calendar, keeping the workout |
+| `find_exercises` | Search Garmin's exercise catalogue for the names that strength, cardio and HIIT steps use (read-only) |
 
 ## License
 

@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "garmin-mcp"
-version = "0.2.2"
+version = "0.3.0"
 description = "MCP server (streamable HTTP) exposing a personal Garmin Connect account"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "0BSD"
 license-files = ["LICENSE"]
 dependencies = [
-    "garminconnect>=0.3.20,<0.4",
+    "garminconnect>=0.3.22,<0.4",
     "mcp>=2.3,<3",
     "uvicorn>=0.30",
 ]

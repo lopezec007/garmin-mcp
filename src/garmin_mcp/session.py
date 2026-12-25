@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from datetime import date, timedelta
+from json import JSONDecodeError
 from typing import Any
 
 import anyio
@@ -26,6 +27,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from .config import Settings
 
 logger = logging.getLogger(__name__)
+
+UNKNOWN_OUTCOME = (
+    "The outcome of {method} is unknown: the request was sent, but Garmin's answer did not "
+    "arrive or could not be read ({error}). The change may have been made. Check the "
+    "account's current state with the read tools before trying again, so that nothing is "
+    "created or removed twice."
+)
 
 LOGIN_HINT = (
     "Run `garmin-mcp login` on the server once (it prompts for the MFA code and "
@@ -112,6 +120,11 @@ class GarminSession:
 
         If Garmin rejects the session mid-flight, log in again once and retry.
         """
+        return self._call_sync(method, args, kwargs, write=False)
+
+    def _call_sync(
+        self, method: str, args: tuple[Any, ...], kwargs: dict[str, Any], *, write: bool
+    ) -> Any:
         with self._lock:
             try:
                 api = self.login_sync()
@@ -132,7 +145,20 @@ class GarminSession:
             except GarminConnectAuthenticationError as exc:
                 raise ToolError(f"Garmin authentication failed: {exc}. {LOGIN_HINT}") from exc
             except GarminConnectConnectionError as exc:
+                # The library maps 429 to its own error for reads only.
+                if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                    raise ToolError(
+                        f"Garmin rate limit hit; wait a few minutes and retry. ({exc})"
+                    ) from exc
                 raise ToolError(f"Garmin Connect request failed ({method}): {exc}") from exc
+            except JSONDecodeError as exc:
+                if not write:
+                    raise ToolError(
+                        f"Garmin sent an answer that could not be read ({method}): {exc}"
+                    ) from exc
+                # Garmin answered, just not with JSON: the change went through.
+                logger.warning("Unreadable answer from Garmin to %s: %s", method, exc)
+                raise ToolError(UNKNOWN_OUTCOME.format(method=method, error=exc)) from exc
             except (ValueError, TypeError) as exc:
                 # garminconnect validates arguments (date formats, ranges, ids)
                 # and raises these; the message is meant for the caller.
@@ -143,6 +169,12 @@ class GarminSession:
                 # the journal and give the caller something more useful than
                 # the SDK's bare "Error executing tool".
                 logger.exception("Unexpected error in Garmin call %s", method)
+                if write:
+                    # A timeout or a dropped connection: the request may have
+                    # reached Garmin all the same.
+                    raise ToolError(
+                        UNKNOWN_OUTCOME.format(method=method, error=f"{type(exc).__name__}: {exc}")
+                    ) from exc
                 raise ToolError(
                     f"Unexpected error from the Garmin library in {method}: "
                     f"{type(exc).__name__}: {exc}"
@@ -151,6 +183,17 @@ class GarminSession:
     async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """Async wrapper around :meth:`call_sync` (runs in a worker thread)."""
         return await anyio.to_thread.run_sync(lambda: self.call_sync(method, *args, **kwargs))
+
+    async def write(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """Like :meth:`call`, for a method that changes the account.
+
+        The difference is in the errors: when a write fails without an answer
+        from Garmin (a timeout, say), it may have been applied anyway, and the
+        error says so instead of inviting a retry that would do it twice.
+        """
+        return await anyio.to_thread.run_sync(
+            lambda: self._call_sync(method, args, kwargs, write=True)
+        )
 
     # -- dates ----------------------------------------------------------------
 
